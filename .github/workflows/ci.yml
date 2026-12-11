@@ -5,17 +5,45 @@ on:
     branches: [main, monorepo]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  go:
-    name: Go (vet + build + test)
+  remote-pwa:
+    name: Remote PWA (for go:embed)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build remote-pwa assets
+        working-directory: app/remote-pwa
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-pwa-dist
+          path: app/remote-pwa/dist
+
+  go:
+    name: Go (vet + build + test)
+    needs: [remote-pwa]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-pwa-dist
+          path: app/remote-pwa/dist
 
       - uses: actions/setup-go@v5
         with:
@@ -33,10 +61,16 @@ jobs:
 
   race:
     name: Go (race detector)
+    needs: [remote-pwa]
     runs-on: ubuntu-latest
     continue-on-error: true # soften while existing races are triaged; promote to required
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-pwa-dist
+          path: app/remote-pwa/dist
 
       - uses: actions/setup-go@v5
         with:
@@ -48,10 +82,16 @@ jobs:
 
   lint:
     name: Lint (golangci-lint)
+    needs: [remote-pwa]
     runs-on: ubuntu-latest
     continue-on-error: true # soften while the codebase migrates; promote to required
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-pwa-dist
+          path: app/remote-pwa/dist
 
       - uses: actions/setup-go@v5
         with:
@@ -82,20 +122,37 @@ jobs:
         run: bun run build
 
   native-bundle:
-    name: Native bundle (macOS)
+    name: Native bundle (macOS ARM64)
+    needs: [remote-pwa]
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-pwa-dist
+          path: app/remote-pwa/dist
 
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27"
           cache: true
 
-      - name: Build .app bundle
+      - name: Build .app bundle (darwin/arm64)
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+          CGO_ENABLED: "1"
         run: make native-app
+
+      - name: Package macOS ARM64 archive
+        run: |
+          mkdir -p dist
+          tar -czf dist/ForgeADE-darwin-arm64.tar.gz -C build ForgeADE.app
 
       - uses: actions/upload-artifact@v4
         with:
-          name: forge-ade-app
-          path: build/ForgeADE.app
+          name: forge-ade-darwin-arm64
+          path: |
+            build/ForgeADE.app
+            dist/ForgeADE-darwin-arm64.tar.gz

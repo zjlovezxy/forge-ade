@@ -13,11 +13,13 @@ func createTestSQLiteDB(t *testing.T) string {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.sqlite")
 
-	sqliteBin := "sqlite3"
+	var sqliteBin string
 	if p, err := exec.LookPath("sqlite3"); err == nil {
 		sqliteBin = p
 	} else if _, err := os.Stat("/usr/bin/sqlite3"); err == nil {
 		sqliteBin = "/usr/bin/sqlite3"
+	} else {
+		t.Skip("sqlite3 CLI not installed in PATH")
 	}
 
 	cmd := exec.Command(sqliteBin, dbPath)

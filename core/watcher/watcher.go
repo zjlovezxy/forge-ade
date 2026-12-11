@@ -18,6 +18,7 @@ type Watcher struct {
 	bus      *events.Bus
 	watcher  *fsnotify.Watcher
 	mu       sync.RWMutex
+	roots    map[string]bool
 	dirs     map[string]bool
 	matchers map[string]*gitignore.Matcher
 	stopCh   chan struct{}
@@ -34,6 +35,7 @@ func New(bus *events.Bus) (*Watcher, error) {
 	return &Watcher{
 		bus:      bus,
 		watcher:  w,
+		roots:    make(map[string]bool),
 		dirs:     make(map[string]bool),
 		matchers: make(map[string]*gitignore.Matcher),
 		stopCh:   make(chan struct{}),
@@ -108,6 +110,7 @@ func (w *Watcher) Stop() {
 
 	close(w.stopCh)
 	_ = w.watcher.Close()
+	w.roots = make(map[string]bool)
 	w.dirs = make(map[string]bool)
 	w.matchers = make(map[string]*gitignore.Matcher)
 	w.running = false
@@ -118,11 +121,13 @@ func (w *Watcher) WatchDir(root string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	gi := gitignore.Load(root)
+	cleanRoot := filepath.Clean(root)
+	w.roots[cleanRoot] = true
+	gi := gitignore.Load(cleanRoot)
 	if gi != nil {
-		w.matchers[root] = gi
+		w.matchers[cleanRoot] = gi
 	}
-	return w.watchRecursive(root, gi)
+	return w.watchRecursive(cleanRoot, gi)
 }
 
 func (w *Watcher) watchRecursive(root string, gi *gitignore.Matcher) error {
@@ -139,7 +144,7 @@ func (w *Watcher) watchRecursive(root string, gi *gitignore.Matcher) error {
 				return filepath.SkipDir
 			}
 			forge := isForgePath(path)
-			if !forge && isPathSkipped(path) {
+			if !forge && rel != "." && isPathSkipped(rel) {
 				return filepath.SkipDir
 			}
 			if !forge && gi != nil && rel != "." && rel != "" {
@@ -166,8 +171,9 @@ func (w *Watcher) UnwatchDir(root string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	delete(w.matchers, root)
 	cleanRoot := filepath.Clean(root)
+	delete(w.roots, cleanRoot)
+	delete(w.matchers, cleanRoot)
 	prefix := cleanRoot + string(filepath.Separator)
 	for path := range w.dirs {
 		if path == cleanRoot || strings.HasPrefix(path, prefix) {
@@ -200,12 +206,35 @@ func (w *Watcher) isGitIgnored(path string, isDir bool) bool {
 	return false
 }
 
+func (w *Watcher) relToRoot(path string) (string, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+
+	clean := filepath.Clean(path)
+	for root := range w.roots {
+		if clean == root {
+			return ".", true
+		}
+		if strings.HasPrefix(clean, root+string(filepath.Separator)) {
+			rel, err := filepath.Rel(root, clean)
+			if err == nil {
+				return rel, true
+			}
+		}
+	}
+	return "", false
+}
+
 func (w *Watcher) handleEvent(event fsnotify.Event) {
 	// `.forge/` events are never filtered: board_tasks.json lives there and
 	// is typically gitignored, but the board watcher depends on its events.
 	forge := isForgePath(event.Name)
 
-	if !forge && isPathSkipped(event.Name) {
+	rel, ok := w.relToRoot(event.Name)
+	if !ok {
+		rel = event.Name
+	}
+	if !forge && rel != "." && isPathSkipped(rel) {
 		return
 	}
 
