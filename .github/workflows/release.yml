@@ -205,7 +205,7 @@ jobs:
         include:
           - goos: darwin
             goarch: arm64
-            runner: macos-14
+            runner: macos-15
           - goos: linux
             goarch: amd64
             runner: ubuntu-latest
